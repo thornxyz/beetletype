@@ -7,3 +7,4 @@ beetletype
 *.test
 *.out
 .claude
+.codex

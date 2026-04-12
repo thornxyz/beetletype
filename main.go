@@ -3,8 +3,10 @@ package main
 import (
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -37,6 +39,17 @@ type model struct {
 	elapsed  time.Duration
 	width    int
 	height   int
+
+	keyStats          map[rune]keyAccuracy
+	totalKeypresses   int
+	correctKeypresses int
+	keypressTimes     []time.Time
+	rollingWPM        []float64
+}
+
+type keyAccuracy struct {
+	total   int
+	correct int
 }
 
 func newModel() model {
@@ -51,6 +64,7 @@ func newModel() model {
 		isHard:   false,
 		width:    80,
 		height:   24,
+		keyStats: make(map[rune]keyAccuracy),
 	}
 }
 
@@ -66,6 +80,7 @@ func (m model) restart() model {
 		width:    m.width,
 		height:   m.height,
 		state:    stateReady,
+		keyStats: make(map[rune]keyAccuracy),
 	}
 }
 
@@ -130,6 +145,9 @@ func (m model) netWPM() float64 {
 }
 
 func (m model) accuracy() float64 {
+	if m.totalKeypresses > 0 {
+		return float64(m.correctKeypresses) / float64(m.totalKeypresses) * 100
+	}
 	total := m.totalCharsTyped()
 	if total == 0 {
 		return 100
@@ -155,6 +173,8 @@ var (
 	styleMode    = lipgloss.NewStyle().Foreground(lipgloss.Color("5"))
 	styleBar     = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
 	styleBarBg   = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	stylePanel   = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("2")).Padding(0, 1)
+	styleChartPt = lipgloss.NewStyle().Foreground(lipgloss.Color("2")).Bold(true)
 )
 
 // -- tick --
@@ -293,7 +313,7 @@ func (m model) handleWaitingKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.state = stateTyping
 		m.start = time.Now()
 		ch := msg.Runes[0]
-		m.input[0] = append(m.input[0], ch)
+		m.typeRune(ch, m.start)
 		return m, tickCmd()
 	}
 	return m, nil
@@ -336,13 +356,53 @@ func (m model) handleTypingKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyRunes:
 		ch := msg.Runes[0]
-		word := []rune(m.words[m.wordIdx])
-		if len(m.input[m.wordIdx]) < len(word)+5 {
-			m.input[m.wordIdx] = append(m.input[m.wordIdx], ch)
-		}
+		m.typeRune(ch, time.Now())
 		return m, nil
 	}
 	return m, nil
+}
+
+func (m *model) typeRune(ch rune, t time.Time) {
+	word := []rune(m.words[m.wordIdx])
+	inp := m.input[m.wordIdx]
+	if len(inp) >= len(word)+5 {
+		return
+	}
+
+	correct := len(inp) < len(word) && ch == word[len(inp)]
+	m.recordKeypress(ch, correct, t)
+	m.input[m.wordIdx] = append(inp, ch)
+}
+
+func (m *model) recordKeypress(ch rune, correct bool, t time.Time) {
+	m.totalKeypresses++
+	if correct {
+		m.correctKeypresses++
+	}
+	s := m.keyStats[ch]
+	s.total++
+	if correct {
+		s.correct++
+	}
+	m.keyStats[ch] = s
+	m.keypressTimes = append(m.keypressTimes, t)
+	m.rollingWPM = append(m.rollingWPM, m.computeRollingWPM(len(m.keypressTimes)-1))
+}
+
+func (m model) computeRollingWPM(idx int) float64 {
+	if idx < 0 || idx >= len(m.keypressTimes) {
+		return 0
+	}
+	start := max(0, idx-9)
+	keys := idx - start + 1
+	if keys <= 1 {
+		return 0
+	}
+	delta := m.keypressTimes[idx].Sub(m.keypressTimes[start]).Minutes()
+	if delta <= 0 {
+		return 0
+	}
+	return float64(keys) / 5.0 / delta
 }
 
 func (m model) handleDoneKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -566,35 +626,128 @@ func (m model) renderWord(w int) string {
 func (m model) viewDone() string {
 	var b strings.Builder
 
-	pad := max(m.height/2-8, 1)
-	b.WriteString(strings.Repeat("\n", pad))
-
-	title := styleTitle.Render("  beetletype")
-	b.WriteString(center(title, m.width) + "\n\n\n")
-
-	net := fmt.Sprintf("%.0f", m.netWPM())
-	raw := fmt.Sprintf("%.0f", m.grossWPM())
-	acc := fmt.Sprintf("%.1f%%", m.accuracy())
-	dur := fmt.Sprintf("%ds", int(m.duration.Seconds()))
-	chars := fmt.Sprintf("%d", m.totalCharsTyped())
-
-	results := []struct{ label, value string }{
-		{"wpm", net},
-		{"raw", raw},
-		{"acc", acc},
-		{"time", dur},
-		{"chars", chars},
+	net := m.netWPM()
+	raw := m.grossWPM()
+	acc := m.accuracy()
+	leftLines := []string{
+		styleTitle.Render("Overview"),
+		fmt.Sprintf("Adjusted WPM: %.1f", net),
+		fmt.Sprintf("Accuracy: %.1f%%", acc),
+		fmt.Sprintf("Raw WPM: %.1f", raw),
+		fmt.Sprintf("Correct Keypresses: %d/%d", m.correctKeypresses, m.totalKeypresses),
 	}
 
-	for _, r := range results {
-		line := styleDim.Render(fmt.Sprintf("  %-8s", r.label)) + styleResult.Render(fmt.Sprintf("  %s", r.value))
-		b.WriteString(center(line, m.width) + "\n\n")
+	worst := m.worstKeys(5)
+	rightLines := []string{styleTitle.Render("Worst Keys")}
+	if len(worst) == 0 {
+		rightLines = append(rightLines, styleDim.Render("- no key data"))
+	} else {
+		for _, row := range worst {
+			rightLines = append(rightLines, fmt.Sprintf("- %c at %.1f%% accuracy", row.key, row.acc))
+		}
 	}
 
+	panelWidth := max((m.width-6)/2, 24)
+	panelHeight := max(len(leftLines), len(rightLines))
+	leftPanel := stylePanel.Width(panelWidth).Height(panelHeight).Render(strings.Join(leftLines, "\n"))
+	rightPanel := stylePanel.Width(panelWidth).Height(panelHeight).Render(strings.Join(rightLines, "\n"))
 	b.WriteString("\n")
-	hint := styleDim.Render("tab  restart   |   esc  quit")
-	b.WriteString(center(hint, m.width) + "\n")
+	b.WriteString(center(lipgloss.JoinHorizontal(lipgloss.Top, leftPanel, " ", rightPanel), m.width))
+	b.WriteString("\n\n")
+	b.WriteString(m.renderResultsChart(max(m.width-4, 30), max(m.height-16, 10)))
+	b.WriteString("\n")
+	b.WriteString(center(styleDim.Render("tab restart  |  esc quit"), m.width))
+	b.WriteString("\n")
+	return b.String()
+}
 
+type worstKeyRow struct {
+	key rune
+	acc float64
+}
+
+func (m model) worstKeys(limit int) []worstKeyRow {
+	rows := make([]worstKeyRow, 0, len(m.keyStats))
+	for key, stat := range m.keyStats {
+		if stat.total == 0 || !unicode.IsPrint(key) {
+			continue
+		}
+		acc := float64(stat.correct) / float64(stat.total) * 100
+		rows = append(rows, worstKeyRow{key: key, acc: acc})
+	}
+
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].acc == rows[j].acc {
+			return rows[i].key < rows[j].key
+		}
+		return rows[i].acc < rows[j].acc
+	})
+
+	if len(rows) > limit {
+		rows = rows[:limit]
+	}
+	return rows
+}
+
+func (m model) renderResultsChart(width, rows int) string {
+	var b strings.Builder
+	series := m.rollingWPM
+	if len(series) == 0 {
+		b.WriteString(styleTitle.Render("Chart") + "\n")
+		b.WriteString(styleDim.Render("No keypress data recorded."))
+		return b.String()
+	}
+
+	plotWidth := max(width-8, 20)
+	if len(series) > plotWidth {
+		series = series[len(series)-plotWidth:]
+	}
+	plotWidth = len(series)
+
+	minV, maxV := series[0], series[0]
+	for _, v := range series {
+		minV = min(minV, v)
+		maxV = max(maxV, v)
+	}
+	minAxis := float64(int(minV/5) * 5)
+	maxAxis := float64(int((maxV+4.999)/5) * 5)
+	if maxAxis-minAxis < 20 {
+		maxAxis = minAxis + 20
+	}
+
+	grid := make([][]rune, rows)
+	for i := range grid {
+		grid[i] = make([]rune, plotWidth)
+		for j := range grid[i] {
+			grid[i][j] = ' '
+		}
+	}
+	for x, v := range series {
+		pos := 0
+		if maxAxis > minAxis {
+			pos = int(((v - minAxis) / (maxAxis - minAxis)) * float64(rows-1))
+		}
+		y := rows - 1 - pos
+		grid[y][x] = '.'
+	}
+
+	b.WriteString(styleTitle.Render("Chart") + "\n")
+	b.WriteString(styleDim.Render(fmt.Sprintf("%.0f WPM (10-keypress rolling average)", maxAxis)) + "\n")
+	for i := 0; i < rows; i++ {
+		level := maxAxis - (float64(i)/float64(rows-1))*(maxAxis-minAxis)
+		label := fmt.Sprintf("%3.0f", level)
+		b.WriteString(styleDim.Render(label + " |"))
+		for _, ch := range grid[i] {
+			if ch == '.' {
+				b.WriteString(styleChartPt.Render("█"))
+			} else {
+				b.WriteRune(' ')
+			}
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString(styleDim.Render("    +"+strings.Repeat("-", plotWidth)) + "\n")
+	b.WriteString(styleDim.Render(fmt.Sprintf("%*s", 5+plotWidth, "Keystrokes")))
 	return b.String()
 }
 
