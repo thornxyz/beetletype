@@ -73,10 +73,9 @@ func (m model) restart() model {
 
 func (m model) correctChars() int {
 	count := 0
-	for w := 0; w < len(m.words); w++ {
-		word := []rune(m.words[w])
-		for c := 0; c < len(m.input[w]) && c < len(word); c++ {
-			if m.input[w][c] == word[c] {
+	for w, word := range m.words {
+		for c, ch := range []rune(word) {
+			if c < len(m.input[w]) && m.input[w][c] == ch {
 				count++
 			}
 		}
@@ -85,12 +84,9 @@ func (m model) correctChars() int {
 }
 
 func (m model) totalCharsTyped() int {
-	count := 0
-	for w := 0; w < len(m.words); w++ {
-		count += len(m.input[w])
-	}
-	for w := 0; w < m.wordIdx; w++ {
-		count++
+	count := m.wordIdx // spaces
+	for _, inp := range m.input {
+		count += len(inp)
 	}
 	return count
 }
@@ -112,6 +108,10 @@ func (m model) uncorrectedErrors() int {
 			if c >= len(word) || inp[c] != word[c] {
 				errors++
 			}
+		}
+		// count untyped characters in past words as errors
+		if w < m.wordIdx && len(inp) < len(word) {
+			errors += len(word) - len(inp)
 		}
 	}
 	return errors
@@ -152,6 +152,7 @@ var (
 	styleResult  = lipgloss.NewStyle().Foreground(lipgloss.Color("4")).Bold(true)
 	styleSel     = lipgloss.NewStyle().Foreground(lipgloss.Color("3")).Bold(true)
 	styleUnsel   = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	styleMode    = lipgloss.NewStyle().Foreground(lipgloss.Color("5"))
 	styleBar     = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
 	styleBarBg   = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 )
@@ -224,6 +225,19 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *model) adjustSelection(dir int) {
+	if m.focusRow == 0 {
+		m.duration = cycleDuration(m.duration, dir)
+	} else {
+		wantHard := dir > 0
+		if m.isHard != wantHard {
+			m.isHard = wantHard
+			m.words = pickWords(m.easyPool, m.hardPool, 300, m.isHard)
+			m.input = make([][]rune, len(m.words))
+		}
+	}
+}
+
 func (m model) handleReadyKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.Type {
 	case tea.KeyTab:
@@ -231,27 +245,11 @@ func (m model) handleReadyKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyLeft:
-		if m.focusRow == 0 {
-			m.duration = cycleDuration(m.duration, -1)
-		} else {
-			if m.isHard {
-				m.isHard = false
-				m.words = pickWords(m.easyPool, m.hardPool, 300, m.isHard)
-				m.input = make([][]rune, len(m.words))
-			}
-		}
+		m.adjustSelection(-1)
 		return m, nil
 
 	case tea.KeyRight:
-		if m.focusRow == 0 {
-			m.duration = cycleDuration(m.duration, 1)
-		} else {
-			if !m.isHard {
-				m.isHard = true
-				m.words = pickWords(m.easyPool, m.hardPool, 300, m.isHard)
-				m.input = make([][]rune, len(m.words))
-			}
-		}
+		m.adjustSelection(1)
 		return m, nil
 
 	case tea.KeyUp:
@@ -263,35 +261,21 @@ func (m model) handleReadyKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyRunes:
-		// Also support j/k/h/l for movement
 		if len(msg.Runes) == 1 {
-			ch := msg.Runes[0]
-			if ch == 'j' {
+			switch msg.Runes[0] {
+			case 'j':
 				m.focusRow = 1
-			} else if ch == 'k' {
+			case 'k':
 				m.focusRow = 0
-			} else if ch == 'h' {
-				if m.focusRow == 0 {
-					m.duration = cycleDuration(m.duration, -1)
-				} else if m.isHard {
-					m.isHard = false
-					m.words = pickWords(m.easyPool, m.hardPool, 300, m.isHard)
-					m.input = make([][]rune, len(m.words))
-				}
-			} else if ch == 'l' {
-				if m.focusRow == 0 {
-					m.duration = cycleDuration(m.duration, 1)
-				} else if !m.isHard {
-					m.isHard = true
-					m.words = pickWords(m.easyPool, m.hardPool, 300, m.isHard)
-					m.input = make([][]rune, len(m.words))
-				}
+			case 'h':
+				m.adjustSelection(-1)
+			case 'l':
+				m.adjustSelection(1)
 			}
 			return m, nil
 		}
 
 	case tea.KeyEnter:
-		// confirm duration, show words
 		m.state = stateWaiting
 		return m, nil
 	}
@@ -324,14 +308,7 @@ func cycleDuration(current time.Duration, dir int) time.Duration {
 			break
 		}
 	}
-	cur += dir
-	if cur < 0 {
-		cur = 0
-	}
-	if cur >= len(durations) {
-		cur = len(durations) - 1
-	}
-	return durations[cur]
+	return durations[max(0, min(cur+dir, len(durations)-1))]
 }
 
 func (m model) handleTypingKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -457,51 +434,42 @@ func (m model) viewReady() string {
 	return b.String()
 }
 
+func (m model) renderHeader(seconds int, wpm string) string {
+	margin := 6
+	timerStr := styleTimer.Render(fmt.Sprintf("%ds", seconds))
+	mode := "normal"
+	if m.isHard {
+		mode = "hard"
+	}
+	modeStr := styleMode.Render(mode)
+	wpmStr := styleWPM.Render(wpm)
+	left := timerStr + "  " + modeStr
+	contentWidth := max(m.width-margin*2, 20)
+	gap := max(contentWidth-lipgloss.Width(left)-lipgloss.Width(wpmStr), 0)
+	pad := strings.Repeat(" ", margin)
+	return "\n\n" + pad + left + strings.Repeat(" ", gap) + wpmStr + "\n\n\n"
+}
+
 func (m model) viewWaiting() string {
 	var b strings.Builder
-
-	// header: full duration and 0 wpm
-	timerStr := styleTimer.Render(fmt.Sprintf("  %ds", int(m.duration.Seconds())))
-	wpmStr := styleWPM.Render("0 wpm  ")
-
-	gap := max(m.width-lipgloss.Width(timerStr)-lipgloss.Width(wpmStr), 0)
-	b.WriteString("\n\n" + timerStr + strings.Repeat(" ", gap) + wpmStr + "\n\n\n")
-
-	// render words
+	b.WriteString(m.renderHeader(int(m.duration.Seconds()), "0 wpm  "))
 	b.WriteString(m.renderWordLines())
-
-	// hint
 	b.WriteString("\n\n")
-	hint := styleDim.Render("  start typing...")
-	b.WriteString(center(hint, m.width) + "\n")
-
+	b.WriteString(center(styleDim.Render("  start typing..."), m.width) + "\n")
 	return b.String()
 }
 
 func (m model) viewTyping() string {
 	var b strings.Builder
-
 	remaining := max(m.duration-m.elapsed, 0)
-	timerStr := styleTimer.Render(fmt.Sprintf("  %ds", int(remaining.Seconds())))
-	wpmStr := styleWPM.Render(fmt.Sprintf("%.0f wpm  ", m.netWPM()))
-
-	gap := max(m.width-lipgloss.Width(timerStr)-lipgloss.Width(wpmStr), 0)
-	b.WriteString("\n\n" + timerStr + strings.Repeat(" ", gap) + wpmStr + "\n\n\n")
-
-	// render words
+	b.WriteString(m.renderHeader(int(remaining.Seconds()), fmt.Sprintf("%.0f wpm  ", m.netWPM())))
 	b.WriteString(m.renderWordLines())
 
-	// progress bar
 	b.WriteString("\n\n")
-	progress := m.elapsed.Seconds() / m.duration.Seconds()
-	if progress > 1 {
-		progress = 1
-	}
+	progress := min(m.elapsed.Seconds()/m.duration.Seconds(), 1)
 	barWidth := max(m.width-8, 10)
 	filled := int(progress * float64(barWidth))
-	bar := styleBar.Render(strings.Repeat("█", filled)) + styleBarBg.Render(strings.Repeat("░", barWidth-filled))
-	b.WriteString("    " + bar + "\n")
-
+	b.WriteString("    " + styleBar.Render(strings.Repeat("█", filled)) + styleBarBg.Render(strings.Repeat("░", barWidth-filled)) + "\n")
 	return b.String()
 }
 
@@ -511,42 +479,49 @@ func (m model) renderWordLines() string {
 	margin := 6
 	maxWidth := max(m.width-margin*2, 20)
 
-	var lines []string
-	var curLine strings.Builder
+	// first pass: compute line assignments using plain lengths only
+	type lineSpan struct{ start, end int }
+	var spans []lineSpan
 	curLineLen := 0
-	wordToLine := make([]int, len(m.words))
-	lineIdx := 0
+	lineStart := 0
 
 	for w, word := range m.words {
-		rendered := m.renderWord(w)
 		plainLen := max(len(m.input[w]), len([]rune(word)))
-
-		if curLineLen > 0 && curLineLen+1+plainLen > maxWidth {
-			lines = append(lines, curLine.String())
-			curLine.Reset()
+		if curLineLen > 0 && curLineLen+2+plainLen > maxWidth {
+			spans = append(spans, lineSpan{lineStart, w})
+			lineStart = w
 			curLineLen = 0
-			lineIdx++
 		}
 		if curLineLen > 0 {
-			curLine.WriteString("  ")
 			curLineLen += 2
 		}
-		curLine.WriteString(rendered)
 		curLineLen += plainLen
-		wordToLine[w] = lineIdx
 	}
-	if curLineLen > 0 {
-		lines = append(lines, curLine.String())
-	}
+	spans = append(spans, lineSpan{lineStart, len(m.words)})
 
-	currentLine := wordToLine[m.wordIdx]
+	// find which line the cursor is on
+	currentLine := 0
+	for i, s := range spans {
+		if m.wordIdx >= s.start && m.wordIdx < s.end {
+			currentLine = i
+			break
+		}
+	}
 
 	startLine := max(currentLine-1, 0)
-	endLine := min(startLine+3, len(lines))
+	endLine := min(startLine+3, len(spans))
 
+	// second pass: only render visible lines
 	pad := strings.Repeat(" ", margin)
 	for i := startLine; i < endLine; i++ {
-		b.WriteString(pad + lines[i] + "\n\n")
+		var line strings.Builder
+		for w := spans[i].start; w < spans[i].end; w++ {
+			if w > spans[i].start {
+				line.WriteString("  ")
+			}
+			line.WriteString(m.renderWord(w))
+		}
+		b.WriteString(pad + line.String() + "\n\n")
 	}
 
 	return b.String()

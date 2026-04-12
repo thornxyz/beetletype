@@ -29,18 +29,13 @@ func loadWords() (easyPool []string, hardPool []string) {
 }
 
 func pickWords(easyPool, hardPool []string, n int, isHardMode bool) []string {
+	hardChance := 0.20
+	if isHardMode {
+		hardChance = 0.80
+	}
 	picked := make([]string, n)
 	for i := range picked {
-		useHard := false
-		if isHardMode {
-			// 80% chance for a hard word in hard mode
-			useHard = rand.Float64() < 0.80
-		} else {
-			// 20% chance for a hard word in normal mode
-			useHard = rand.Float64() < 0.20
-		}
-
-		if useHard && len(hardPool) > 0 {
+		if rand.Float64() < hardChance && len(hardPool) > 0 {
 			picked[i] = hardPool[rand.Intn(len(hardPool))]
 		} else if len(easyPool) > 0 {
 			picked[i] = easyPool[rand.Intn(len(easyPool))]
