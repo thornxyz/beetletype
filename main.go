@@ -32,6 +32,7 @@ type model struct {
 	state    state
 	duration time.Duration
 	isHard   bool
+	focusRow int // 0: duration, 1: mode
 	start    time.Time
 	elapsed  time.Duration
 	width    int
@@ -149,7 +150,7 @@ var (
 	styleTitle   = lipgloss.NewStyle().Foreground(lipgloss.Color("5")).Bold(true)
 	styleDim     = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 	styleResult  = lipgloss.NewStyle().Foreground(lipgloss.Color("4")).Bold(true)
-	styleSel     = lipgloss.NewStyle().Foreground(lipgloss.Color("3")).Bold(true).Underline(true)
+	styleSel     = lipgloss.NewStyle().Foreground(lipgloss.Color("3")).Bold(true)
 	styleUnsel   = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 	styleBar     = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
 	styleBarBg   = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
@@ -230,29 +231,63 @@ func (m model) handleReadyKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyLeft:
-		m.duration = cycleDuration(m.duration, -1)
+		if m.focusRow == 0 {
+			m.duration = cycleDuration(m.duration, -1)
+		} else {
+			if m.isHard {
+				m.isHard = false
+				m.words = pickWords(m.easyPool, m.hardPool, 300, m.isHard)
+				m.input = make([][]rune, len(m.words))
+			}
+		}
 		return m, nil
 
 	case tea.KeyRight:
-		m.duration = cycleDuration(m.duration, 1)
+		if m.focusRow == 0 {
+			m.duration = cycleDuration(m.duration, 1)
+		} else {
+			if !m.isHard {
+				m.isHard = true
+				m.words = pickWords(m.easyPool, m.hardPool, 300, m.isHard)
+				m.input = make([][]rune, len(m.words))
+			}
+		}
 		return m, nil
 
-	case tea.KeyUp, tea.KeyDown:
-		m.isHard = !m.isHard
-		// Generate new words immediately when mode switches
-		m.words = pickWords(m.easyPool, m.hardPool, 300, m.isHard)
-		m.input = make([][]rune, len(m.words))
+	case tea.KeyUp:
+		m.focusRow = 0
+		return m, nil
+
+	case tea.KeyDown:
+		m.focusRow = 1
 		return m, nil
 
 	case tea.KeyRunes:
-		// Also support j/k for up/down
+		// Also support j/k/h/l for movement
 		if len(msg.Runes) == 1 {
-			if msg.Runes[0] == 'j' || msg.Runes[0] == 'k' {
-				m.isHard = !m.isHard
-				m.words = pickWords(m.easyPool, m.hardPool, 300, m.isHard)
-				m.input = make([][]rune, len(m.words))
-				return m, nil
+			ch := msg.Runes[0]
+			if ch == 'j' {
+				m.focusRow = 1
+			} else if ch == 'k' {
+				m.focusRow = 0
+			} else if ch == 'h' {
+				if m.focusRow == 0 {
+					m.duration = cycleDuration(m.duration, -1)
+				} else if m.isHard {
+					m.isHard = false
+					m.words = pickWords(m.easyPool, m.hardPool, 300, m.isHard)
+					m.input = make([][]rune, len(m.words))
+				}
+			} else if ch == 'l' {
+				if m.focusRow == 0 {
+					m.duration = cycleDuration(m.duration, 1)
+				} else if !m.isHard {
+					m.isHard = true
+					m.words = pickWords(m.easyPool, m.hardPool, 300, m.isHard)
+					m.input = make([][]rune, len(m.words))
+				}
 			}
+			return m, nil
 		}
 
 	case tea.KeyEnter:
@@ -371,29 +406,52 @@ func (m model) viewReady() string {
 	durations := []time.Duration{15 * time.Second, 30 * time.Second, 60 * time.Second}
 	var parts []string
 	for _, d := range durations {
-		label := fmt.Sprintf("  %d  ", int(d.Seconds()))
+		label := fmt.Sprintf("%d", int(d.Seconds()))
 		if d == m.duration {
-			parts = append(parts, styleSel.Render(label))
+			if m.focusRow == 0 {
+				parts = append(parts, styleSel.Render(fmt.Sprintf("[ %s ]", label)))
+			} else {
+				parts = append(parts, styleResult.Render(fmt.Sprintf("  %s  ", label)))
+			}
 		} else {
-			parts = append(parts, styleUnsel.Render(label))
+			parts = append(parts, styleUnsel.Render(fmt.Sprintf("  %s  ", label)))
 		}
 	}
-	selector := strings.Join(parts, "     ")
-	b.WriteString(center(selector, m.width) + "\n\n")
+	selector := fmt.Sprintf("duration  ·  %s", strings.Join(parts, "   "))
 
 	// difficulty selector
 	var normStr, hardStr string
-	if m.isHard {
-		normStr = styleUnsel.Render("  normal  ")
-		hardStr = styleSel.Render("  hard  ")
-	} else {
-		normStr = styleSel.Render("  normal  ")
+	if !m.isHard {
+		if m.focusRow == 1 {
+			normStr = styleSel.Render("[ normal ]")
+		} else {
+			normStr = styleResult.Render("  normal  ")
+		}
 		hardStr = styleUnsel.Render("  hard  ")
+	} else {
+		normStr = styleUnsel.Render("  normal  ")
+		if m.focusRow == 1 {
+			hardStr = styleSel.Render(" [ hard ] ")
+		} else {
+			hardStr = styleResult.Render("   hard   ")
+		}
 	}
-	b.WriteString(center(normStr, m.width) + "\n")
-	b.WriteString(center(hardStr, m.width) + "\n\n\n")
 
-	hint := styleDim.Render("←/→  duration   |   ↑/↓  mode   |   enter  start   |   esc  quit")
+	diffSelector := fmt.Sprintf("    mode  ·  %s %s", normStr, hardStr)
+
+	// Pad the shorter string with spaces on the right so they center identically
+	w1 := lipgloss.Width(selector)
+	w2 := lipgloss.Width(diffSelector)
+	if w1 > w2 {
+		diffSelector += strings.Repeat(" ", w1-w2)
+	} else if w2 > w1 {
+		selector += strings.Repeat(" ", w2-w1)
+	}
+
+	b.WriteString(center(selector, m.width) + "\n\n") // added an extra newline for vertical spacing
+	b.WriteString(center(diffSelector, m.width) + "\n\n\n")
+
+	hint := styleDim.Render("press <enter> to start · <esc> to quit")
 	b.WriteString(center(hint, m.width) + "\n")
 
 	return b.String()
