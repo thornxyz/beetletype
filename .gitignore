@@ -6,3 +6,4 @@ beetletype
 *.dylib
 *.test
 *.out
+.claude

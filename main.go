@@ -24,12 +24,14 @@ const (
 // -- model --
 
 type model struct {
-	wordPool []string
+	easyPool []string
+	hardPool []string
 	words    []string
 	input    [][]rune
 	wordIdx  int
 	state    state
 	duration time.Duration
+	isHard   bool
 	start    time.Time
 	elapsed  time.Duration
 	width    int
@@ -37,25 +39,29 @@ type model struct {
 }
 
 func newModel() model {
-	pool := loadWords()
-	words := pickWords(pool, 50)
+	easy, hard := loadWords()
+	words := pickWords(easy, hard, 300, false)
 	return model{
-		wordPool: pool,
+		easyPool: easy,
+		hardPool: hard,
 		words:    words,
 		input:    make([][]rune, len(words)),
 		duration: 30 * time.Second,
+		isHard:   false,
 		width:    80,
 		height:   24,
 	}
 }
 
 func (m model) restart() model {
-	words := pickWords(m.wordPool, 50)
+	words := pickWords(m.easyPool, m.hardPool, 300, m.isHard)
 	return model{
-		wordPool: m.wordPool,
+		easyPool: m.easyPool,
+		hardPool: m.hardPool,
 		words:    words,
 		input:    make([][]rune, len(words)),
 		duration: m.duration,
+		isHard:   m.isHard,
 		width:    m.width,
 		height:   m.height,
 		state:    stateReady,
@@ -101,7 +107,7 @@ func (m model) uncorrectedErrors() int {
 	for w := 0; w <= m.wordIdx && w < len(m.words); w++ {
 		word := []rune(m.words[w])
 		inp := m.input[w]
-		for c := 0; c < len(inp); c++ {
+		for c := range inp {
 			if c >= len(word) || inp[c] != word[c] {
 				errors++
 			}
@@ -231,6 +237,24 @@ func (m model) handleReadyKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.duration = cycleDuration(m.duration, 1)
 		return m, nil
 
+	case tea.KeyUp, tea.KeyDown:
+		m.isHard = !m.isHard
+		// Generate new words immediately when mode switches
+		m.words = pickWords(m.easyPool, m.hardPool, 300, m.isHard)
+		m.input = make([][]rune, len(m.words))
+		return m, nil
+
+	case tea.KeyRunes:
+		// Also support j/k for up/down
+		if len(msg.Runes) == 1 {
+			if msg.Runes[0] == 'j' || msg.Runes[0] == 'k' {
+				m.isHard = !m.isHard
+				m.words = pickWords(m.easyPool, m.hardPool, 300, m.isHard)
+				m.input = make([][]rune, len(m.words))
+				return m, nil
+			}
+		}
+
 	case tea.KeyEnter:
 		// confirm duration, show words
 		m.state = stateWaiting
@@ -337,10 +361,7 @@ func (m model) View() string {
 func (m model) viewReady() string {
 	var b strings.Builder
 
-	pad := m.height/2 - 6
-	if pad < 1 {
-		pad = 1
-	}
+	pad := max(m.height/2-6, 1)
 	b.WriteString(strings.Repeat("\n", pad))
 
 	title := styleTitle.Render("  beetletype")
@@ -358,9 +379,21 @@ func (m model) viewReady() string {
 		}
 	}
 	selector := strings.Join(parts, "     ")
-	b.WriteString(center(selector, m.width) + "\n\n\n")
+	b.WriteString(center(selector, m.width) + "\n\n")
 
-	hint := styleDim.Render("←/→  duration   |   enter  start   |   esc  quit")
+	// difficulty selector
+	var normStr, hardStr string
+	if m.isHard {
+		normStr = styleUnsel.Render("  normal  ")
+		hardStr = styleSel.Render("  hard  ")
+	} else {
+		normStr = styleSel.Render("  normal  ")
+		hardStr = styleUnsel.Render("  hard  ")
+	}
+	b.WriteString(center(normStr, m.width) + "\n")
+	b.WriteString(center(hardStr, m.width) + "\n\n\n")
+
+	hint := styleDim.Render("←/→  duration   |   ↑/↓  mode   |   enter  start   |   esc  quit")
 	b.WriteString(center(hint, m.width) + "\n")
 
 	return b.String()
@@ -373,10 +406,7 @@ func (m model) viewWaiting() string {
 	timerStr := styleTimer.Render(fmt.Sprintf("  %ds", int(m.duration.Seconds())))
 	wpmStr := styleWPM.Render("0 wpm  ")
 
-	gap := m.width - lipgloss.Width(timerStr) - lipgloss.Width(wpmStr)
-	if gap < 0 {
-		gap = 0
-	}
+	gap := max(m.width-lipgloss.Width(timerStr)-lipgloss.Width(wpmStr), 0)
 	b.WriteString("\n\n" + timerStr + strings.Repeat(" ", gap) + wpmStr + "\n\n\n")
 
 	// render words
@@ -393,17 +423,11 @@ func (m model) viewWaiting() string {
 func (m model) viewTyping() string {
 	var b strings.Builder
 
-	remaining := m.duration - m.elapsed
-	if remaining < 0 {
-		remaining = 0
-	}
+	remaining := max(m.duration-m.elapsed, 0)
 	timerStr := styleTimer.Render(fmt.Sprintf("  %ds", int(remaining.Seconds())))
 	wpmStr := styleWPM.Render(fmt.Sprintf("%.0f wpm  ", m.netWPM()))
 
-	gap := m.width - lipgloss.Width(timerStr) - lipgloss.Width(wpmStr)
-	if gap < 0 {
-		gap = 0
-	}
+	gap := max(m.width-lipgloss.Width(timerStr)-lipgloss.Width(wpmStr), 0)
 	b.WriteString("\n\n" + timerStr + strings.Repeat(" ", gap) + wpmStr + "\n\n\n")
 
 	// render words
@@ -415,10 +439,7 @@ func (m model) viewTyping() string {
 	if progress > 1 {
 		progress = 1
 	}
-	barWidth := m.width - 8
-	if barWidth < 10 {
-		barWidth = 10
-	}
+	barWidth := max(m.width-8, 10)
 	filled := int(progress * float64(barWidth))
 	bar := styleBar.Render(strings.Repeat("█", filled)) + styleBarBg.Render(strings.Repeat("░", barWidth-filled))
 	b.WriteString("    " + bar + "\n")
@@ -430,10 +451,7 @@ func (m model) renderWordLines() string {
 	var b strings.Builder
 
 	margin := 6
-	maxWidth := m.width - margin*2
-	if maxWidth < 20 {
-		maxWidth = 20
-	}
+	maxWidth := max(m.width-margin*2, 20)
 
 	var lines []string
 	var curLine strings.Builder
@@ -443,10 +461,7 @@ func (m model) renderWordLines() string {
 
 	for w, word := range m.words {
 		rendered := m.renderWord(w)
-		plainLen := len([]rune(word))
-		if len(m.input[w]) > plainLen {
-			plainLen = len(m.input[w])
-		}
+		plainLen := max(len(m.input[w]), len([]rune(word)))
 
 		if curLineLen > 0 && curLineLen+1+plainLen > maxWidth {
 			lines = append(lines, curLine.String())
@@ -468,14 +483,8 @@ func (m model) renderWordLines() string {
 
 	currentLine := wordToLine[m.wordIdx]
 
-	startLine := currentLine - 1
-	if startLine < 0 {
-		startLine = 0
-	}
-	endLine := startLine + 3
-	if endLine > len(lines) {
-		endLine = len(lines)
-	}
+	startLine := max(currentLine-1, 0)
+	endLine := min(startLine+3, len(lines))
 
 	pad := strings.Repeat(" ", margin)
 	for i := startLine; i < endLine; i++ {
@@ -524,10 +533,7 @@ func (m model) renderWord(w int) string {
 func (m model) viewDone() string {
 	var b strings.Builder
 
-	pad := m.height/2 - 8
-	if pad < 1 {
-		pad = 1
-	}
+	pad := max(m.height/2-8, 1)
 	b.WriteString(strings.Repeat("\n", pad))
 
 	title := styleTitle.Render("  beetletype")
