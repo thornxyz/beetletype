@@ -194,7 +194,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// global keys
 	switch msg.Type {
-	case tea.KeyCtrlC, tea.KeyEsc:
+	case tea.KeyCtrlC:
+		return m, tea.Quit
+	case tea.KeyEsc:
+		if m.state != stateReady {
+			m = m.restart()
+			return m, nil
+		}
 		return m, tea.Quit
 	}
 
@@ -337,7 +343,7 @@ func (m model) viewReady() string {
 	}
 	b.WriteString(strings.Repeat("\n", pad))
 
-	title := styleTitle.Render("  b e e t l e t y p e")
+	title := styleTitle.Render("  beetletype")
 	b.WriteString(center(title, m.width) + "\n\n\n")
 
 	// duration selector
@@ -524,7 +530,7 @@ func (m model) viewDone() string {
 	}
 	b.WriteString(strings.Repeat("\n", pad))
 
-	title := styleTitle.Render("  b e e t l e t y p e")
+	title := styleTitle.Render("  beetletype")
 	b.WriteString(center(title, m.width) + "\n\n\n")
 
 	net := fmt.Sprintf("%.0f", m.netWPM())
