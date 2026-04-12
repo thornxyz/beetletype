@@ -15,11 +15,13 @@ go build -o beetletype .
 
 ## Screenshot
 
-<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/2340bca1-d94d-4f1c-8db1-c6cf1103b35e" />
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/04312e31-7451-43fc-8554-52ca6e3f5c02" />
+
 
 <br/>
 <br />
 
-<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/b65cd907-db4b-4b5a-aee1-7f3f10c4e8fc" />
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/4092f3af-1d4e-4897-b5d6-61392a285868" />
+
 
 
